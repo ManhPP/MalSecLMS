@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { renderAsync } from 'docx-preview'
 import { useAuth } from '../App.jsx'
+import { fetchMediaToken, getCachedMediaToken } from '../utils/mediaToken.js'
 
 // --- CYBERPUNK MARKDOWN PARSER UTILITIES ---
 const renderInlineFormatting = (text) => {
@@ -308,6 +309,22 @@ export default function StudentDashboard() {
   const [activeClassTab, setActiveClassTab] = useState('labs') // 'labs' | 'scores' | 'stream'
   const [classSearchQuery, setClassSearchQuery] = useState('')
   const [semestersList, setSemestersList] = useState([])
+  const [mediaToken, setMediaToken] = useState(() => getCachedMediaToken())
+
+  // Keep short-lived scoped media token fresh (refreshes every 8 min before 10 min TTL)
+  useEffect(() => {
+    let active = true
+    const syncMediaToken = async () => {
+      const t = await fetchMediaToken()
+      if (active && t) setMediaToken(t)
+    }
+    syncMediaToken()
+    const timer = setInterval(async () => {
+      const t = await fetchMediaToken(true)
+      if (active && t) setMediaToken(t)
+    }, 8 * 60 * 1000)
+    return () => { active = false; clearInterval(timer) }
+  }, [])
   const [labGroupByClass, setLabGroupByClass] = useState(true)
   const [collapsedClassGroups, setCollapsedClassGroups] = useState({})
   const [studentSemesterFilter, setStudentSemesterFilter] = useState('all')
@@ -794,8 +811,9 @@ export default function StudentDashboard() {
   // In-Browser Document Preview Handler (DOCX, PDF, Code, Images)
   const handleOpenDocPreview = async (attachment) => {
     if (!attachment || !attachment.filepath) return
-    const token = localStorage.getItem('malsec_token')
-    const fileUrl = `/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${token}`
+    const mToken = await fetchMediaToken()
+    if (mToken) setMediaToken(mToken)
+    const fileUrl = `/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mToken}`
     const filename = attachment.original_filename || attachment.filename || 'document'
     const ext = filename.split('.').pop().toLowerCase()
 
@@ -2861,7 +2879,7 @@ export default function StudentDashboard() {
                       const isDocx = ext === 'docx'
                       const isImg = ['png', 'jpg', 'jpeg'].includes(ext)
                       const canPreview = isPdf || isDocx || isCode || isImg
-                      const fileUrl = `/api/submissions/file?path=${encodeURIComponent(item.filepath)}&token=${localStorage.getItem('malsec_token')}`
+                      const fileUrl = `/api/submissions/file?path=${encodeURIComponent(item.filepath)}&token=${mediaToken}`
 
                       return (
                         <div
@@ -2975,7 +2993,7 @@ export default function StudentDashboard() {
                                   </button>
                                 )}
                                 <a
-                                  href={`/api/submissions/file?path=${encodeURIComponent(att.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`}
+                                  href={`/api/submissions/file?path=${encodeURIComponent(att.filepath)}&download=true&token=${mediaToken}`}
                                   className="btn btn-secondary"
                                   style={{ padding: '3px 8px', fontSize: '11px' }}
                                   target="_blank"
@@ -3205,7 +3223,7 @@ export default function StudentDashboard() {
                                       <FileText size={16} style={{ color: 'var(--neon-cyan)', flexShrink: 0 }} />
                                     )}
                                     <a 
-                                      href={`/api/submissions/file?path=${encodeURIComponent(att.filepath)}&token=${localStorage.getItem('malsec_token')}`}
+                                      href={`/api/submissions/file?path=${encodeURIComponent(att.filepath)}&token=${mediaToken}`}
                                       target="_blank"
                                       rel="noreferrer"
                                       style={{ color: 'var(--neon-cyan)', textDecoration: 'underline', fontWeight: '500', wordBreak: 'break-all' }}

@@ -7,6 +7,7 @@ import Login from './pages/Login.jsx'
 import AdminDashboard from './pages/AdminDashboard.jsx'
 import InstructorDashboard from './pages/InstructorDashboard.jsx'
 import StudentDashboard from './pages/StudentDashboard.jsx'
+import { clearMediaToken, fetchMediaToken } from './utils/mediaToken.js'
 
 // Create Auth Context
 const AuthContext = createContext(null)
@@ -560,6 +561,7 @@ export default function App() {
           clearGuacamoleAuth()
           localStorage.removeItem('malsec_user')
           localStorage.removeItem('malsec_token')
+          clearMediaToken()
           setUser(null)
         }
       }
@@ -584,6 +586,7 @@ export default function App() {
           clearGuacamoleAuth()
           localStorage.removeItem('malsec_user')
           localStorage.removeItem('malsec_token')
+          clearMediaToken()
           setUser(null)
           window.location.hash = '#/login'
         }
@@ -598,14 +601,17 @@ export default function App() {
 
   const login = (userData, token) => {
     clearGuacamoleAuth()
+    clearMediaToken()
     sessionStorage.removeItem('malsec_session_expired')
     localStorage.setItem('malsec_user', JSON.stringify(userData))
     localStorage.setItem('malsec_token', token)
     setUser(userData)
+    fetchMediaToken(true)
   }
 
   const logout = () => {
     clearGuacamoleAuth()
+    clearMediaToken()
     sessionStorage.removeItem('malsec_session_expired')
     localStorage.removeItem('malsec_user')
     localStorage.removeItem('malsec_token')

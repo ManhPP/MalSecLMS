@@ -38,6 +38,12 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
     return encoded_jwt
 
+def create_media_token(username: str, role: str, expires_minutes: int = 10) -> str:
+    """Create a short-lived JWT scoped strictly to media preview and file download endpoints."""
+    expire = datetime.utcnow() + timedelta(minutes=expires_minutes)
+    payload = {"sub": username, "role": role, "scope": "media", "exp": expire}
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     """Dependency lấy thông tin User hiện tại từ JWT Token"""
     credentials_exception = HTTPException(
@@ -47,6 +53,8 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     )
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        if payload.get("scope") == "media":
+            raise credentials_exception
         username: str = payload.get("sub")
         role: str = payload.get("role")
         if username is None or role is None:
@@ -92,13 +100,15 @@ require_student = RoleChecker(["student"])
 require_any_user = RoleChecker(["admin", "lecturer", "student"])
 
 def get_current_user_flexible(request: Request, db: Session = Depends(get_db)) -> User:
-    """Dependency getting User from JWT (Header or Query Param)"""
+    """Dependency getting User from JWT (Authorization Bearer header, or short-lived scoped 'media' query token)."""
     authorization: str = request.headers.get("Authorization")
+    from_query = False
     token = None
     if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ")[1]
+        token = authorization.split(" ", 1)[1]
     else:
         token = request.query_params.get("token")
+        from_query = True
 
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -110,6 +120,16 @@ def get_current_user_flexible(request: Request, db: Session = Depends(get_db)) -
 
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        token_scope = payload.get("scope")
+        # Strictly reject full-privilege access tokens in URL query strings
+        if from_query and token_scope != "media":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Access token is not allowed in query parameters; use a scoped media token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not from_query and token_scope == "media":
+            raise credentials_exception
         username: str = payload.get("sub")
         role: str = payload.get("role")
         if username is None or role is None:

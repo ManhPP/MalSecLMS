@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { renderAsync } from 'docx-preview'
 import { useAuth } from '../App.jsx'
+import { fetchMediaToken, getCachedMediaToken } from '../utils/mediaToken.js'
 
 
 // --- CYBERPUNK MARKDOWN PARSER UTILITIES ---
@@ -508,6 +509,7 @@ export default function InstructorDashboard() {
   const [gradebookStudentSearch, setGradebookStudentSearch] = useState('')
 
   const [loading, setLoading] = useState(false)
+  const [mediaToken, setMediaToken] = useState(() => getCachedMediaToken())
   const [actionLoading, setActionLoading] = useState(false)
   const [success, setSuccess] = useState('')
   const [error, setError] = useState('')
@@ -1140,6 +1142,21 @@ export default function InstructorDashboard() {
     fetchPveTemplates()
   }, [])
 
+  // Keep short-lived scoped media token fresh (refreshes every 8 min before 10 min TTL)
+  useEffect(() => {
+    let active = true
+    const syncMediaToken = async () => {
+      const t = await fetchMediaToken()
+      if (active && t) setMediaToken(t)
+    }
+    syncMediaToken()
+    const timer = setInterval(async () => {
+      const t = await fetchMediaToken(true)
+      if (active && t) setMediaToken(t)
+    }, 8 * 60 * 1000)
+    return () => { active = false; clearInterval(timer) }
+  }, [])
+
   // Sync state FROM URL query params on mount & when searchParams / classes / labs change
   useEffect(() => {
     const paramClassId = searchParams.get('classId')
@@ -1371,8 +1388,9 @@ export default function InstructorDashboard() {
   // Document Preview Handler (PDF / DOCX)
   const handleOpenDocPreview = async (attachment) => {
     if (!attachment || !attachment.filepath) return
-    const token = localStorage.getItem('malsec_token')
-    const fileUrl = `/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${token}`
+    const mToken = await fetchMediaToken()
+    if (mToken) setMediaToken(mToken)
+    const fileUrl = `/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mToken}`
     const filename = attachment.original_filename || 'document'
     const ext = filename.split('.').pop().toLowerCase()
 
@@ -1520,17 +1538,19 @@ export default function InstructorDashboard() {
   }
 
   // CSV Grade Export
-  const handleExportCSV = () => {
+  const handleExportCSV = async () => {
     if (!selectedLab) return
-    const token = localStorage.getItem('malsec_token')
-    window.open(`/api/submissions/lab/${selectedLab.id}/export?token=${token}`, '_blank')
+    const mToken = await fetchMediaToken()
+    if (mToken) setMediaToken(mToken)
+    window.open(`/api/submissions/lab/${selectedLab.id}/export?token=${mToken}`, '_blank')
   }
 
   // Bulk ZIP Reports Download
-  const handleBulkDownload = () => {
+  const handleBulkDownload = async () => {
     if (!selectedLab) return
-    const token = localStorage.getItem('malsec_token')
-    window.open(`/api/submissions/lab/${selectedLab.id}/bulk-download?token=${token}`, '_blank')
+    const mToken = await fetchMediaToken()
+    if (mToken) setMediaToken(mToken)
+    window.open(`/api/submissions/lab/${selectedLab.id}/bulk-download?token=${mToken}`, '_blank')
   }
 
   // Individual extension handler
@@ -5629,7 +5649,7 @@ export default function InstructorDashboard() {
                                     </button>
                                   )}
                                   <a 
-                                    href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`} 
+                                    href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${mediaToken}`} 
                                     className="btn btn-secondary" 
                                     style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}
                                     target="_blank" 
@@ -5722,10 +5742,10 @@ export default function InstructorDashboard() {
                                       {ext in {png:1, jpg:1, jpeg:1} ? (
                                         <div style={{ background: '#000', padding: '10px', borderRadius: '8px', display: 'inline-block', maxWidth: '100%' }}>
                                           <img 
-                                            src={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${localStorage.getItem('malsec_token')}`} 
+                                            src={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mediaToken}`} 
                                             alt="Screenshot" 
                                             style={{ maxWidth: '100%', maxHeight: '350px', borderRadius: '4px', border: '1px solid #374151', cursor: 'zoom-in' }} 
-                                            onClick={() => window.open(`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${localStorage.getItem('malsec_token')}`, '_blank')}
+                                            onClick={() => window.open(`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mediaToken}`, '_blank')}
                                           />
                                         </div>
                                       ) : ext === 'zip' ? (
@@ -5740,7 +5760,7 @@ export default function InstructorDashboard() {
                                           </div>
                                           <div style={{ marginTop: '8px' }}>
                                             <a 
-                                              href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`} 
+                                              href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${mediaToken}`} 
                                               className="btn btn-secondary" 
                                               style={{ padding: '5px 10px', fontSize: '11.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                               target="_blank" 
@@ -5766,7 +5786,7 @@ export default function InstructorDashboard() {
 
                                           {/* RAW DOWNLOAD BUTTON */}
                                           <a 
-                                            href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`} 
+                                            href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${mediaToken}`} 
                                             className="btn btn-secondary" 
                                             style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px' }}
                                             target="_blank" 
@@ -6221,10 +6241,10 @@ export default function InstructorDashboard() {
                                               {ext in {png:1, jpg:1, jpeg:1} ? (
                                                 <div style={{ background: '#000', padding: '10px', borderRadius: '8px', display: 'inline-block', maxWidth: '100%' }}>
                                                   <img 
-                                                    src={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${localStorage.getItem('malsec_token')}`} 
+                                                    src={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mediaToken}`} 
                                                     alt="Screenshot" 
                                                     style={{ maxWidth: '100%', maxHeight: '350px', borderRadius: '4px', border: '1px solid #374151', cursor: 'zoom-in' }} 
-                                                    onClick={() => window.open(`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${localStorage.getItem('malsec_token')}`, '_blank')}
+                                                    onClick={() => window.open(`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&token=${mediaToken}`, '_blank')}
                                                   />
                                                 </div>
                                               ) : ext === 'zip' ? (
@@ -6238,7 +6258,7 @@ export default function InstructorDashboard() {
                                                   </div>
                                                   <div style={{ marginTop: '8px' }}>
                                                     <a 
-                                                      href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`} 
+                                                      href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${mediaToken}`} 
                                                       className="btn btn-secondary" 
                                                       style={{ padding: '5px 10px', fontSize: '11.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                                       target="_blank" 
@@ -6262,7 +6282,7 @@ export default function InstructorDashboard() {
                                                   )}
 
                                                   <a 
-                                                    href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${localStorage.getItem('malsec_token')}`} 
+                                                    href={`/api/submissions/file?path=${encodeURIComponent(attachment.filepath)}&download=true&token=${mediaToken}`} 
                                                     className="btn btn-secondary" 
                                                     style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px' }}
                                                     target="_blank" 

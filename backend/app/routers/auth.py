@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User, AuditLog
 from app.schemas import Token, LoginSchema, UserOut, PasswordChange, ProfileUpdate
-from app.security import verify_password, create_access_token, get_current_user, get_password_hash
+from app.security import verify_password, create_access_token, create_media_token, get_current_user, get_password_hash
 from app.request_utils import get_client_ip
 from app.logging_config import logger
 
@@ -236,6 +236,22 @@ def swagger_login(
         data={"sub": user.username, "role": user.role}
     )
     return {"access_token": access_token, "token_type": "bearer"}
+
+@router.post("/media-token")
+def issue_media_token(current_user: User = Depends(get_current_user)):
+    """Issue a short-lived (10 min) JWT scoped strictly to media preview and file downloads."""
+    expires_minutes = 10
+    token = create_media_token(
+        username=current_user.username,
+        role=current_user.role,
+        expires_minutes=expires_minutes,
+    )
+    return {
+        "media_token": token,
+        "expires_in": expires_minutes * 60,
+        "scope": "media",
+    }
+
 
 @router.get("/me", response_model=UserOut)
 def get_me(current_user: User = Depends(get_current_user)):
