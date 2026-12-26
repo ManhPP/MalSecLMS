@@ -1,9 +1,12 @@
+import os
 import time
 import asyncio
+from urllib.parse import parse_qs, urlencode
+import requests
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from app.config import settings
 from app.database import engine, Base, SessionLocal
@@ -202,6 +205,90 @@ app.include_router(community.router, prefix="/api")
 @app.get("/")
 def read_root():
     return {"message": "MalSec LMS API is running normally"}
+
+
+@app.post("/guacamole/api/tokens")
+async def guacamole_tokens_guard(request: Request):
+    """
+    Reverse-proxy guard for Guacamole /api/tokens on the public MalSec domain:
+    - Strictly blocks username/password logins (e.g. guacadmin / MySQL JDBC users).
+    - Allows only encrypted guacamole-auth-json ('data') or existing 'json' session token ('token').
+    """
+    client_ip = get_client_ip(request)
+    deny_payload = {
+        "message": "Direct Guacamole login is disabled. Please launch your VM from MalSec LMS.",
+        "translatableMessage": {
+            "key": "APP.TEXT_UNTRANSLATED",
+            "variables": {
+                "MESSAGE": "Direct Guacamole login is disabled. Please launch your VM from MalSec LMS."
+            },
+        },
+        "statusCode": None,
+        "expected": [],
+        "type": "PERMISSION_DENIED",
+    }
+
+    raw_body = (await request.body()).decode("utf-8", errors="ignore")
+    form_params = parse_qs(raw_body, keep_blank_values=True)
+    query_params = parse_qs(request.url.query or "", keep_blank_values=True)
+
+    all_keys = {k.lower() for k in form_params.keys()} | {k.lower() for k in query_params.keys()}
+    if "username" in all_keys or "password" in all_keys:
+        logger.warning(f"[SECURITY] Blocked Guacamole password login attempt on public endpoint | IP: {client_ip}")
+        return JSONResponse(status_code=403, content=deny_payload)
+
+    data_vals = [v for v in form_params.get("data", []) + query_params.get("data", []) if v]
+    token_vals = [v for v in form_params.get("token", []) + query_params.get("token", []) if v]
+    guac_header_token = request.headers.get("guacamole-token", "").strip()
+
+    forward_form = {}
+    forward_headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if data_vals:
+        forward_form["data"] = data_vals[0]
+    elif token_vals:
+        forward_form["token"] = token_vals[0]
+    elif guac_header_token:
+        forward_headers["Guacamole-Token"] = guac_header_token
+    else:
+        return JSONResponse(status_code=403, content=deny_payload)
+
+    guac_upstream = os.getenv("GUAC_UPSTREAM", "http://10.0.80.50:8080/guacamole/").rstrip("/")
+    target_url = f"{guac_upstream}/api/tokens"
+    try:
+        upstream_resp = requests.post(
+            target_url,
+            data=urlencode(forward_form),
+            headers=forward_headers,
+            timeout=15,
+        )
+    except Exception as exc:
+        logger.error(f"[GUAC_PROXY] Failed forwarding /api/tokens: {exc}")
+        return JSONResponse(status_code=502, content={"detail": "Guacamole gateway unreachable"})
+
+    if upstream_resp.status_code == 200:
+        try:
+            body_json = upstream_resp.json()
+        except Exception:
+            body_json = {}
+        data_source = body_json.get("dataSource")
+        if data_source != "json":
+            issued_token = body_json.get("authToken")
+            if issued_token:
+                try:
+                    requests.delete(f"{guac_upstream}/api/tokens/{issued_token}", timeout=5)
+                except Exception:
+                    pass
+            logger.warning(
+                f"[SECURITY] Blocked non-json Guacamole token (dataSource={data_source}) | IP: {client_ip}"
+            )
+            return JSONResponse(status_code=403, content=deny_payload)
+        return JSONResponse(status_code=200, content=body_json)
+
+    return Response(
+        content=upstream_resp.content,
+        status_code=upstream_resp.status_code,
+        media_type=upstream_resp.headers.get("Content-Type", "application/json"),
+    )
 
 async def _periodic_expired_vms_cleanup():
     """
