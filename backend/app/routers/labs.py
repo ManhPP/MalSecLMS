@@ -17,6 +17,45 @@ from app.services.file_service import FileService
 
 router = APIRouter(prefix="/labs", tags=["Labs"])
 
+def _validate_lab_attachment_files(
+    attachment_files: Optional[List[Dict[str, Any]]],
+    db: Session,
+    current_user: User,
+) -> None:
+    """Xác thực tất cả đường dẫn trong attachment_files nằm chặt trong UPLOAD_DIR và không trỏ vào bài nộp sinh viên."""
+    if not attachment_files:
+        return
+    from app.models import Submission
+    sub_realpaths = None
+    for att in attachment_files:
+        if not isinstance(att, dict):
+            raise HTTPException(status_code=400, detail="Cấu trúc tệp đính kèm không hợp lệ")
+        fp = att.get("filepath")
+        if not fp:
+            continue
+        if not FileService.is_safe_upload_path(fp):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Đường dẫn tệp đính kèm không hợp lệ (nằm ngoài thư mục lưu trữ cho phép)"
+            )
+        target_real = os.path.realpath(fp)
+        if sub_realpaths is None:
+            sub_realpaths = set()
+            for sub in db.query(Submission.file_attachments).all():
+                for s_att in (sub[0] or []):
+                    s_fp = s_att.get("filepath") if isinstance(s_att, dict) else None
+                    if s_fp:
+                        try:
+                            sub_realpaths.add(os.path.realpath(s_fp))
+                        except OSError:
+                            pass
+        if target_real in sub_realpaths:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Không được phép gắn đường dẫn tệp bài nộp của sinh viên làm tài liệu bài lab"
+            )
+
+
 def _filter_lab_attachments_for_user(lab: Lab, user: User) -> LabOut:
     """Nếu là sinh viên, lọc chỉ hiển thị các attachment_files mà sinh viên này được phép xem"""
     lab_out = LabOut.model_validate(lab)
@@ -156,6 +195,8 @@ def create_lab(
                 detail="Vui lòng nhập mật khẩu kết nối máy ảo",
             )
         
+    _validate_lab_attachment_files(lab_data.attachment_files, db, current_user)
+
     new_lab = Lab(
         title=lab_data.title,
         description=lab_data.description,
@@ -234,6 +275,7 @@ def update_lab(
     if lab_data.form_fields is not None:
         lab.form_fields = lab_data.form_fields
     if lab_data.attachment_files is not None:
+        _validate_lab_attachment_files(lab_data.attachment_files, db, current_user)
         lab.attachment_files = lab_data.attachment_files
     if lab_data.deadline is not None:
         lab.deadline = lab_data.deadline
@@ -348,36 +390,40 @@ def delete_lab(
     lab_attachments = lab.attachment_files or []
     for att in lab_attachments:
         filepath = att.get("filepath")
-        if filepath and os.path.exists(filepath):
-            try:
-                # Kiểm tra xem có bài lab nào khác (chưa xóa) đang dùng chung file này không
-                other_labs_using = db.query(Lab).filter(Lab.id != lab_id).all()
-                is_shared_lab = any(
-                    any(other_att.get("filepath") == filepath for other_att in (l.attachment_files or []))
-                    for l in other_labs_using
-                )
-                if not is_shared_lab:
-                    os.remove(filepath)
-            except Exception:
-                pass
+        if filepath and FileService.is_safe_upload_path(filepath):
+            real_fp = os.path.realpath(filepath)
+            if os.path.exists(real_fp) and os.path.isfile(real_fp):
+                try:
+                    # Kiểm tra xem có bài lab nào khác (chưa xóa) đang dùng chung file này không
+                    other_labs_using = db.query(Lab).filter(Lab.id != lab_id).all()
+                    is_shared_lab = any(
+                        any(other_att.get("filepath") == filepath for other_att in (l.attachment_files or []))
+                        for l in other_labs_using
+                    )
+                    if not is_shared_lab:
+                        os.remove(real_fp)
+                except Exception:
+                    pass
 
     submissions = db.query(Submission).filter(Submission.lab_id == lab_id).all()
     for sub in submissions:
         attachments = sub.file_attachments or []
         for att in attachments:
             filepath = att.get("filepath")
-            if filepath and os.path.exists(filepath):
-                try:
-                    # Kiểm tra xem có bài nộp nào khác đang tham chiếu cùng file không
-                    other_sub_using = db.query(Submission).filter(Submission.id != sub.id).all()
-                    is_shared_sub = any(
-                        any(o_att.get("filepath") == filepath for o_att in (s.file_attachments or []))
-                        for s in other_sub_using
-                    )
-                    if not is_shared_sub:
-                        os.remove(filepath)
-                except Exception:
-                    pass
+            if filepath and FileService.is_safe_upload_path(filepath):
+                real_fp = os.path.realpath(filepath)
+                if os.path.exists(real_fp) and os.path.isfile(real_fp):
+                    try:
+                        # Kiểm tra xem có bài nộp nào khác đang tham chiếu cùng file không
+                        other_sub_using = db.query(Submission).filter(Submission.id != sub.id).all()
+                        is_shared_sub = any(
+                            any(o_att.get("filepath") == filepath for o_att in (s.file_attachments or []))
+                            for s in other_sub_using
+                        )
+                        if not is_shared_sub:
+                            os.remove(real_fp)
+                    except Exception:
+                        pass
 
     # Xóa toàn bộ thư mục bài nộp và workspace của sinh viên cho lab này
     try:

@@ -171,21 +171,67 @@ def login(login_data: LoginSchema, request: Request, db: Session = Depends(get_d
 
 # Swagger UI OAuth2 login endpoint
 @router.post("/swagger-login")
-def swagger_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def swagger_login(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
     cleaned_username = form_data.username.strip() if form_data.username else ""
+    client_ip = get_client_ip(request)
+
+    # 1. Rate Limiting Check (same protection as /login)
+    is_limited, limit_reason = login_limiter.check_rate_limit(client_ip, cleaned_username)
+    if is_limited:
+        logger.warning(
+            f"[SECURITY] [RATE_LIMITED] [SWAGGER] Login blocked: Username='{cleaned_username}' | IP: {client_ip} | Reason: {limit_reason}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed login attempts ({limit_reason}). Please try again in 5 minutes.",
+            headers={"Retry-After": "300"}
+        )
+
     user = db.query(User).filter(User.username.ilike(cleaned_username)).first()
     if not user:
-        logger.warning(f"[AUTH_FAILED] [SWAGGER] USER_NOT_FOUND: Username='{cleaned_username}'")
+        login_limiter.record_failure(client_ip, cleaned_username)
+        logger.warning(f"[AUTH_FAILED] [SWAGGER] USER_NOT_FOUND: Username='{cleaned_username}' | IP: {client_ip}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password"
         )
     if not verify_password(form_data.password, user.password_hash):
-        logger.warning(f"[AUTH_FAILED] [SWAGGER] WRONG_PASSWORD: Username='{cleaned_username}'")
+        login_limiter.record_failure(client_ip, cleaned_username)
+        logger.warning(f"[AUTH_FAILED] [SWAGGER] WRONG_PASSWORD: Username='{cleaned_username}' | IP: {client_ip}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password"
         )
+    if not user.is_active:
+        login_limiter.record_failure(client_ip, cleaned_username)
+        logger.warning(f"[AUTH_FAILED] [SWAGGER] ACCOUNT_INACTIVE: Username='{cleaned_username}' | IP: {client_ip}")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản của bạn đã bị khóa hoặc tạm thời bị chặn truy cập hệ thống."
+        )
+    if user.role == "student" and user.classes:
+        if all(getattr(c, 'is_blocked', False) for c in user.classes):
+            login_limiter.record_failure(client_ip, cleaned_username)
+            logger.warning(f"[AUTH_FAILED] [SWAGGER] CLASS_BLOCKED: Username='{cleaned_username}' | IP: {client_ip}")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Lớp học của bạn đang tạm thời bị chặn truy cập để phục vụ thi/bảo trì hệ thống."
+            )
+
+    login_limiter.reset_on_success(client_ip, cleaned_username)
+    logger.info(f"[AUTH_SUCCESS] [SWAGGER] User '{user.username}' (Role: {user.role}) | IP: {client_ip}")
+    db.add(AuditLog(
+        user_id=user.id,
+        action="swagger_login",
+        target=f"User {user.username} logged in via swagger-login",
+        ip_address=client_ip
+    ))
+    db.commit()
+
     access_token = create_access_token(
         data={"sub": user.username, "role": user.role}
     )

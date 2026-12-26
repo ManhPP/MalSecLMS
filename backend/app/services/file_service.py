@@ -10,6 +10,47 @@ from app.config import settings
 from app.logging_config import logger
 
 class FileService:
+    MAX_ZIP_FILES = 1000
+    MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024  # 200 MB
+
+    @staticmethod
+    def is_safe_upload_path(path: str) -> bool:
+        """Kiểm tra đường dẫn thực (đã giải symlink) nằm chặt bên trong UPLOAD_DIR, chống prefix bypass & Path Traversal."""
+        if not path or not isinstance(path, str):
+            return False
+        try:
+            upload_root = os.path.realpath(settings.UPLOAD_DIR)
+            target = os.path.realpath(path)
+            if target == upload_root:
+                return False
+            return os.path.commonpath([upload_root, target]) == upload_root
+        except (ValueError, OSError):
+            return False
+
+    @staticmethod
+    def _read_upload_limited(upload_file: UploadFile) -> bytes:
+        """Đọc file theo chunk và chặn ngay khi vượt quá settings.MAX_FILE_SIZE_MB."""
+        max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+        chunks = []
+        total = 0
+        upload_file.file.seek(0)
+        while True:
+            chunk = upload_file.file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                logger.warning(
+                    f"[FILE_REJECTED] Filename: '{upload_file.filename}' | Reason: Exceeds max size {settings.MAX_FILE_SIZE_MB}MB"
+                )
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Tệp tin vượt quá dung lượng tối đa cho phép ({settings.MAX_FILE_SIZE_MB} MB)."
+                )
+            chunks.append(chunk)
+        upload_file.file.seek(0)
+        return b"".join(chunks)
+
     @staticmethod
     def validate_file_extension(filename: str):
         """Kiểm tra xem phần mở rộng file có hợp lệ hay không"""
@@ -35,8 +76,8 @@ class FileService:
     def sanitize_image(upload_file: UploadFile) -> bytes:
         """Đọc ảnh chụp màn hình tải lên, re-encode để triệt tiêu mọi metadata và stegano payload"""
         try:
-            # Đọc file ảnh dưới dạng Bytes
-            img_bytes = upload_file.file.read()
+            # Đọc file ảnh dưới dạng Bytes (có giới hạn dung lượng)
+            img_bytes = FileService._read_upload_limited(upload_file)
             img = Image.open(BytesIO(img_bytes))
             
             # Re-encode: lưu ảnh ra một stream bytes mới, loại bỏ EXIF
@@ -71,16 +112,43 @@ class FileService:
 
         try:
             with zipfile.ZipFile(filepath) as zf:
+                infolist = zf.infolist()
+                if not infolist:
+                    return scan_results
+
+                if len(infolist) > FileService.MAX_ZIP_FILES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"File zip chứa quá nhiều tệp ({len(infolist)} > {FileService.MAX_ZIP_FILES})."
+                    )
+
+                total_uncompressed = 0
+                for zinfo in infolist:
+                    name = zinfo.filename
+                    norm_name = name.replace("\\", "/")
+                    if norm_name.startswith("/") or ".." in norm_name.split("/") or (len(norm_name) > 1 and norm_name[1] == ":"):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Phát hiện đường dẫn không an toàn (Path Traversal) trong file zip: {name}"
+                        )
+                    total_uncompressed += zinfo.file_size
+                    if total_uncompressed > FileService.MAX_ZIP_UNCOMPRESSED_BYTES:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="File zip có dấu hiệu nén quá mức (ZIP bomb): tổng dung lượng giải nén vượt giới hạn 200 MB."
+                        )
+
                 # Kiểm tra xem có bị mã hóa (password protected) hay không
-                # Bằng cách xem info của các file bên trong
-                is_encrypted = any(zinfo.flag_bits & 0x1 for zinfo in zf.infolist())
+                is_encrypted = any(zinfo.flag_bits & 0x1 for zinfo in infolist)
                 
                 if is_encrypted:
                     try:
                         zip_password = settings.MALWARE_ZIP_PASSWORD.encode("utf-8")
                         zf.setpassword(zip_password)
-                        # Thử đọc thử file đầu tiên để test pass
-                        zf.read(zf.namelist()[0])
+                        first_file = next((z for z in infolist if not z.is_dir()), None)
+                        if first_file is not None:
+                            with zf.open(first_file) as f_test:
+                                f_test.read(1024)
                     except Exception:
                         raise HTTPException(
                             status_code=400,
@@ -233,8 +301,8 @@ class FileService:
             with open(filepath, "wb") as f:
                 f.write(cleaned_bytes)
         else:
-            # Lưu file thông thường
-            content = upload_file.file.read()
+            # Lưu file thông thường (có giới hạn dung lượng)
+            content = FileService._read_upload_limited(upload_file)
             hasher.update(content)
             file_size = len(content)
             with open(filepath, "wb") as f:

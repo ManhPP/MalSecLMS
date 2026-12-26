@@ -190,6 +190,12 @@ def send_direct_message(
     if current_user.role == "student" and recipient.role == "student":
         raise HTTPException(status_code=403, detail="Sinh viên chỉ có thể nhắn tin cho Giảng viên, không được phép nhắn tin riêng cho sinh viên khác")
 
+    # Sinh viên chỉ được nhắn tin cho Giảng viên phụ trách lớp của mình (hoặc Admin)
+    if current_user.role == "student" and recipient.role == "lecturer":
+        shares_class = any(recipient in cl.users for cl in current_user.classes)
+        if not shares_class:
+            raise HTTPException(status_code=403, detail="Sinh viên chỉ có thể nhắn tin cho Giảng viên phụ trách lớp học của mình hoặc Admin")
+
     clean_content = payload.content.strip()
     if not clean_content:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống")

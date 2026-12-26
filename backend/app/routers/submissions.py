@@ -261,12 +261,12 @@ def delete_submission_attachment(
     if len(updated_attachments) == len(current_attachments):
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp đính kèm cần xóa")
 
-    # Xóa tệp vật lý trên đĩa nếu tồn tại trong UPLOAD_DIR
+    # Xóa tệp vật lý trên đĩa nếu tồn tại trong UPLOAD_DIR (chống prefix bypass & symlink)
     try:
-        normalized_path = os.path.abspath(filepath)
-        normalized_upload_dir = os.path.abspath(settings.UPLOAD_DIR)
-        if normalized_path.startswith(normalized_upload_dir) and os.path.exists(normalized_path):
-            os.remove(normalized_path)
+        if FileService.is_safe_upload_path(filepath):
+            normalized_path = os.path.realpath(filepath)
+            if os.path.exists(normalized_path) and os.path.isfile(normalized_path):
+                os.remove(normalized_path)
     except Exception as err:
         logger.warning(f"Error removing physical attachment file: {err}")
 
@@ -695,15 +695,13 @@ def get_submission_file(
     db: Session = Depends(get_db)
 ):
     """API để xem hoặc tải tệp đính kèm (Yêu cầu đăng nhập, chống Path Traversal)"""
-    # 1. Ngăn chặn Path Traversal
-    normalized_path = os.path.abspath(path)
-    normalized_upload_dir = os.path.abspath(settings.UPLOAD_DIR)
-    
-    if not normalized_path.startswith(normalized_upload_dir):
+    # 1. Ngăn chặn Path Traversal (realpath + commonpath, chống prefix bypass & symlink)
+    if not FileService.is_safe_upload_path(path):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Truy cập bị từ chối: Đường dẫn không hợp lệ"
         )
+    normalized_path = os.path.realpath(path)
         
     # 2. Kiểm tra sự tồn tại của tệp
     if not os.path.exists(normalized_path) or not os.path.isfile(normalized_path):
