@@ -282,6 +282,9 @@ async def guacamole_tokens_guard(request: Request):
                 f"[SECURITY] Blocked non-json Guacamole token (dataSource={data_source}) | IP: {client_ip}"
             )
             return JSONResponse(status_code=403, content=deny_payload)
+        # Restrict advertised data sources to "json" only so the Guacamole web client
+        # does not query blocked mysql / mysql-shared endpoints (which return 403).
+        body_json["availableDataSources"] = ["json"]
         return JSONResponse(status_code=200, content=body_json)
 
     return Response(
